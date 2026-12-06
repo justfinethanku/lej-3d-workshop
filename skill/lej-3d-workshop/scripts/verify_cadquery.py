@@ -38,8 +38,7 @@ def three_mf_bounds(path):
             matrix[:3, :] = np.array(values).reshape(4, 3).T
         return matrix
 
-    # Mesh coordinates/indices belong to a resource, not to each instance.
-    # Keep this cache local so a replaced archive is always revalidated.
+    # Keep cache call-local so a replaced 3MF archive is always revalidated.
     mesh_vertices = {}
 
     def vertices_for(object_id, matrix, ancestors):
@@ -76,8 +75,7 @@ def three_mf_bounds(path):
         for vertices in vertices_for(item.attrib['objectid'], transform(item), set()):
             if not np.isfinite(vertices).all():
                 raise ValueError('3MF nonfinite built coordinate')
-            # Reduce each instance immediately instead of retaining and then
-            # concatenating every transformed vertex array in the build.
+            # Reduce per instance to avoid retaining all transformed vertex arrays in memory.
             low, high = vertices.min(axis=0), vertices.max(axis=0)
             if bounds is None:
                 bounds = np.array([low, high])
@@ -142,7 +140,6 @@ def verify(output_dir):
         imported = cq.importers.importStep(str(out / (name + '.step')))
         ibb = imported.val().BoundingBox()
         check(name + ' STEP roundtrip', imported.val().isValid() and len(imported.solids().vals()) == 1 and math.isclose(imported.val().Volume(), expected_volume, abs_tol=1e-6) and np.allclose([[ibb.xmin, ibb.ymin, ibb.zmin], [ibb.xmax, ibb.ymax, ibb.zmax]], bounds, atol=1e-6), volume=imported.val().Volume())
-        # Shape exporter explicitly disables relative chord tolerance.
         solid.exportStl(str(out / (name + '.stl')), tolerance=0.01, angularTolerance=0.1, relative=False)
         mesh = trimesh.load_mesh(out / (name + '.stl'))
         check(name + ' STL watertight and oriented', mesh.is_watertight and mesh.is_winding_consistent and mesh.volume > 0, faces=len(mesh.faces))
@@ -158,7 +155,7 @@ def verify(output_dir):
         part.export(str(out / (name + '.svg')), opt={'width': 900, 'height': 600, 'projectionDir': (1, -1, 1), 'showAxes': False, 'showHidden': False})
 
     try:
-        # Keep optional imports and metadata failures inside this run's report.
+        # Keep optional imports inside try so missing dependencies record a failed report.
         import cadquery as cq
         import numpy as np
         import trimesh
@@ -169,7 +166,6 @@ def verify(output_dir):
             validate_export(f'fit-plate-hole-{diameter:.1f}', part, 40*24*6 - math.pi*(diameter/2)**2*6, [[-20,-12,0],[20,12,6]])
             radii = [f._geomAdaptor().Cylinder().Radius() for f in part.val().Faces() if f.geomType() == 'CYLINDER']
             check(f'hole {diameter} cylindrical face radius', len(radii) == 1 and math.isclose(radii[0], diameter/2, abs_tol=1e-8), radii=radii)
-        # Separate pin demonstrates intentional diametral clearance; no claim of physical fit.
         pin = cq.Workplane('XY').circle(2.9).extrude(10)
         validate_export('pin-diameter-5.8', pin, math.pi*2.9**2*10, [[-2.9,-2.9,0],[2.9,2.9,10]])
         assembly = cq.Assembly(name='fit-study')
@@ -184,8 +180,6 @@ def verify(output_dir):
                                 ('pin', [[27.1,-2.9,0],[32.9,2.9,10]])]:
             meshes = []
             pending = [label]
-            # Follow scene instances, including parent scale/placement. Geometry
-            # names and local extents alone say nothing about the displayed model.
             while pending:
                 node = pending.pop()
                 pending.extend(scene.graph.transforms.children.get(node, []))
@@ -203,7 +197,6 @@ def verify(output_dir):
                   grouped.is_watertight and np.isfinite(grouped.vertices).all()
                   and np.allclose(grouped.bounds, expected, atol=0.02, rtol=0),
                   bounds_mm=grouped.bounds.tolist())
-        # Small additional feature stress test; independent from analytic fixture.
         tray = cq.Workplane('XY').box(48,32,12,centered=(True,True,False)).faces('>Z').shell(-2).edges('|Z').fillet(1)
         check('shell and fillet valid', tray.val().isValid() and len(tray.solids().vals()) == 1)
         tray.export(str(out / 'rounded-tray.step'))
@@ -211,8 +204,7 @@ def verify(output_dir):
         check('shell fillet mesh watertight', trimesh.load_mesh(out / 'rounded-tray.stl').is_watertight)
         report['status'] = 'passed'
     except BaseException as error:
-        # Cancellation must leave terminal evidence too. Re-raise the original
-        # exception so KeyboardInterrupt/SystemExit still stop the caller.
+        # Catch BaseException so KeyboardInterrupt/SystemExit also write failed terminal evidence before re-raising.
         report['status'] = 'failed'
         report['error'] = str(error) or type(error).__name__
         raise

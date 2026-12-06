@@ -1,0 +1,5 @@
+{
+  "scripts/package.py": 1,
+  "skill/lej-3d-workshop/scripts/verify_cadquery.py": 5,
+  "tests/test_three_mf_bounds.py": 1
+}

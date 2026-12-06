@@ -98,7 +98,6 @@ builtins.__import__ = cancelled_import
         self.assertEqual(report['files'], [])
 
     def test_missing_dependency_records_failed_run(self):
-        # -S disables site-packages even in a CAD-enabled environment.
         result = self.invoke('--output-dir', 'runs', without_packages=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('cadquery', result.stderr)
@@ -162,7 +161,6 @@ class VerifierGeometry(VerifierBase):
 
         verify = runpy.run_path(str(SCRIPT))['verify']
         parent = self.cwd / 'runs'
-        # The importer really reads the on-disk STEP before cancellation.
         original_import = cq.importers.importStep
         for cancellation in (KeyboardInterrupt(), SystemExit(9)):
             with self.subTest(cancellation=type(cancellation).__name__):
@@ -229,7 +227,6 @@ class VerifierGeometry(VerifierBase):
                 export(assembly, self.cwd / 'interrupted.glb')
         self.assertIs(raised.exception, cancellation)
         self.assertIs(assembly.loc, original_location)
-        # Reuse the same assembly, with an unrelated export between two repeats.
         export(assembly, self.cwd / 'first.glb')
         other = cq.Assembly(name='other')
         other.add(cq.Workplane('XY').box(1, 2, 3), name='other-box')
@@ -275,8 +272,6 @@ cq.importers.importStep = scaled_import
             for part in ('fit-plate-hole-6.0', 'fit-plate-hole-6.2', 'pin-diameter-5.8')
             for extension in ('step', 'stl', '3mf', 'svg')
         } | {'fit-study.step', 'fit-study.glb', 'rounded-tray.step', 'rounded-tray.stl'})
-        # Independently check glTF's meter coordinates, including its Y-up
-        # rotation and the pin's placement. A 40 mm plate must not span 40 m.
         import numpy as np
         import trimesh
         scene = trimesh.load(run / 'fit-study.glb')
@@ -332,7 +327,6 @@ metadata.version = missing_ocp_version
         self.assertEqual(report['files'], [])
 
     def test_rejects_malformed_3mf_mesh_and_build(self):
-        # Mutate real on-disk archives after export, before verification.
         mutations = {
             'scale': "for v in vertices:\n            v.set('x', str(float(v.get('x')) * 25.4))",
             'nonfinite': "vertices[0].set('x', 'NaN')",

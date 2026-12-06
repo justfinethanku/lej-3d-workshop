@@ -77,8 +77,6 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(bundle.read('lej-3d-workshop/VERSION'), self.files['VERSION'])
 
     def test_excluded_directories_are_not_enumerated(self):
-        # Checking archive contents alone misses time spent walking local caches
-        # and verification runs which must never contribute release files.
         original_scandir = os.scandir
         for relative in ('.venv', '__pycache__', 'cadquery-verification',
                          'references/.cache', 'references/cadquery-verification'):

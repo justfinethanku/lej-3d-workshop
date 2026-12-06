@@ -19,8 +19,7 @@ def skill_sources(skill, root):
     """Prune generated directories before walking their contents."""
     for directory, dirs, files in os.walk(skill, followlinks=False):
         dirs[:] = sorted(name for name in dirs if not excluded_name(name))
-        # os.walk does not descend into directory symlinks, but a maintained
-        # symlink must still fail instead of silently disappearing from release.
+        # os.walk(followlinks=False) skips dir symlinks; reject them explicitly instead of silently omitting them.
         for name in dirs:
             if Path(name).suffix != '.pyc':
                 reject_symlinks(Path(directory) / name, root)
@@ -51,8 +50,6 @@ def collect_content(root):
     version = content['VERSION'].decode().strip()
     if not re.fullmatch(r'\d+\.\d+\.\d+', version):
         raise ValueError('VERSION must be a numeric semantic version')
-    # Package every maintained file in the skill folder. Hidden files, caches and
-    # generated verification runs are never distributable.
     skill_files = 0
     for source in skill_sources(skill, root):
         name = source.relative_to(skill).as_posix()
