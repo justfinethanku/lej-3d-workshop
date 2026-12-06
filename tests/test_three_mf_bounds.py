@@ -25,7 +25,6 @@ class ThreeMFBounds(unittest.TestCase):
         self.bounds = runpy.run_path(str(SCRIPT))['three_mf_bounds']
 
     def fixture(self, count=1, rotation=False):
-        # Asymmetric tetrahedron: transforming its AABB would overestimate it.
         root = ET.Element('model', xmlns=NS, unit='millimeter')
         resources = ET.SubElement(root, 'resources')
         mesh = ET.SubElement(ET.SubElement(resources, 'object', id='1'), 'mesh')
@@ -41,7 +40,6 @@ class ThreeMFBounds(unittest.TestCase):
                       transform='1 0 0 0 1 0 0 0 1 0 4 0')
         build = ET.SubElement(root, 'build')
         for i in range(count):
-            # Rotate by 45 degrees about Z; component placement is rotated too.
             matrix = ('0.7071067811865476 0.7071067811865476 0 '
                       '-0.7071067811865476 0.7071067811865476 0 0 0 1'
                       if rotation else '1 0 0 0 1 0 0 0 1')
@@ -79,8 +77,7 @@ class ThreeMFBounds(unittest.TestCase):
             actual = self.bounds(self.path)
         np.testing.assert_allclose(actual, [[0, 4, 0], [632, 5, 3]])
         self.assertEqual(len(references), 64)
-        # One current result plus at most the previous loop value, independent
-        # of instance count. This checks storage ownership, not wall-clock time.
+        # Peak live count is 2 because Python holds the previous loop value until rebinding.
         self.assertLessEqual(max(live_counts), 2)
         self.assertTrue(all(ref() is None for ref in references))
 
