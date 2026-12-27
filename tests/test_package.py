@@ -67,6 +67,36 @@ class PackageTests(unittest.TestCase):
             f'{hashlib.sha256(first).hexdigest()}  {archive.name}\n')
         self.assertEqual(self.build().read_bytes(), first)
 
+    def check_archive_recovery(self, replacement, error):
+        member = 'lej-3d-workshop/references/setup.md'
+        write = zipfile.ZipFile.writestr
+
+        def faulty_write(bundle, entry, data, *args, **kwargs):
+            if getattr(entry, 'filename', entry) == member:
+                if replacement is None:
+                    return
+                data = replacement
+            return write(bundle, entry, data, *args, **kwargs)
+
+        sums = self.root / 'dist/SHA256SUMS'
+        with mock.patch.object(zipfile.ZipFile, 'writestr', faulty_write):
+            with self.assertRaisesRegex(ValueError, error):
+                self.build()
+        self.assertFalse(sums.exists())
+
+        archive = self.build()
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertEqual(bundle.read(member), self.files['skill/' + member])
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(sums.read_text(), f'{digest}  {archive.name}\n')
+
+    def test_missing_entry_blocks_checksum_until_retry(self):
+        self.check_archive_recovery(None, 'Archive entry list differs')
+
+    def test_changed_bytes_block_checksum_until_retry(self):
+        original = self.files['skill/lej-3d-workshop/references/setup.md']
+        self.check_archive_recovery(original[::-1], 'Archive content differs')
+
     def test_links_resolve_against_complete_installed_release(self):
         (self.skill / 'README.md').write_text('[License](LICENSE) [Version](VERSION)\n')
         (self.skill / 'references/setup.md').write_text(
