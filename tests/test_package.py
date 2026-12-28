@@ -196,6 +196,17 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(list(lock.parent.iterdir()), [])
         self.assertTrue(self.build().is_file())
 
+    def test_invalid_version_keeps_previous_release(self):
+        archive = self.build()
+        sums = archive.with_name('SHA256SUMS')
+        old = archive.read_bytes(), sums.read_bytes()
+        for version in ('0.2', 'v0.2.0', '0.2.0-rc1', '0.2.x'):
+            (self.root / 'VERSION').write_text(version + '\n')
+            with self.assertRaisesRegex(ValueError, 'VERSION', msg=version):
+                self.build()
+            self.assertEqual(set(archive.parent.iterdir()), {archive, sums}, version)
+            self.assertEqual((archive.read_bytes(), sums.read_bytes()), old, version)
+
     def test_interrupted_version_change_keeps_previous_release(self):
         original = self.build()
         sums = original.with_name('SHA256SUMS')
