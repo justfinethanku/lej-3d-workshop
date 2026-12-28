@@ -95,7 +95,11 @@ def write_verified_archive(archive, content):
 
 
 def publish(staged_archive, staged_sums, archive, checksum_file, cleanup):
-    """Treat the installed checksum as the commit point. Keep recovery files if undo fails."""
+    """The installed checksum commits the pair. Keep recovery files if undo fails.
+
+    A private link keeps the ZIP inode in use until the last ownership check,
+    even when rollback withdraws the staged ZIP before an interrupted unlock.
+    """
     claim = archive.with_name('.package.lock')
     previous = staged_archive.with_name('previous.zip')
     new_zip = staged_archive.stat()
@@ -119,10 +123,19 @@ def publish(staged_archive, staged_sums, archive, checksum_file, cleanup):
         except BaseException:
             return False
 
-    def unlock():
+    def release_claim():
+        """An interrupted unlink may already have handed the lock to the next writer."""
         if matches(claim, new_zip):
             claim.unlink()
 
+    def unlock():
+        try:
+            release_claim()
+        except KeyboardInterrupt:
+            release_claim()
+            raise
+
+    staged_archive.with_name('.package.owner').hardlink_to(staged_archive)
     cleanup.callback(unlock)
     claim.hardlink_to(staged_archive)
     prior_zip = None
