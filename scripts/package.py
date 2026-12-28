@@ -94,7 +94,7 @@ def write_verified_archive(archive, content):
 
 
 def publish(staged_archive, staged_sums, archive, checksum_file):
-    # The exclusive link serializes publishers and pins the new inode for rollback.
+    """Serialize publishers and keep both ZIPs available until the checksum is in place."""
     claim = archive.with_name('.package.lock')
     previous = staged_archive.with_name('previous.zip')
     new_zip = staged_archive.stat()
@@ -106,7 +106,7 @@ def publish(staged_archive, staged_sums, archive, checksum_file):
             return False
         if not os.path.samestat(current, new_zip):
             return False
-        # Check for in-place edits even when the copied mode prevents rereading.
+        """Respect in-place edits even when the copied mode prevents rereading."""
         return path == claim or (current.st_size == new_zip.st_size
                                  and current.st_mtime_ns == new_zip.st_mtime_ns)
 
@@ -118,7 +118,6 @@ def publish(staged_archive, staged_sums, archive, checksum_file):
         try:
             staged_sums.replace(checksum_file)
         except Exception:
-            # The renames are separate. Only undo our own successful ZIP replace.
             if still_ours(archive):
                 if previous.exists():
                     previous.replace(archive)
@@ -138,7 +137,6 @@ def build(root=ROOT):
     for path in (output, archive, checksum_file):
         reject_symlinks(path, root)
     output.mkdir(exist_ok=True)
-    # Finish verification and both writes before touching a previous publication.
     with tempfile.TemporaryDirectory(dir=output) as staging:
         staged_archive = Path(staging) / archive.name
         staged_sums = Path(staging) / checksum_file.name

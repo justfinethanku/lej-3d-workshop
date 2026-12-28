@@ -216,7 +216,7 @@ class PackageTests(unittest.TestCase):
                 visited = []
 
                 def scandir(path):
-                    if not isinstance(path, int):  # TemporaryDirectory cleans up via a file descriptor.
+                    if not isinstance(path, int):
                         visited.append(Path(path))
                     return original_scandir(path)
 
