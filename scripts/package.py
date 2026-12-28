@@ -101,36 +101,49 @@ def publish(staged_archive, staged_sums, archive, checksum_file, cleanup):
     new_zip = staged_archive.stat()
     new_sums = staged_sums.stat()
 
-    def still_ours(path, original):
+    def matches(path, original):
+        """With no original file, only an absent path counts as restored."""
         try:
             current = path.lstat()
         except FileNotFoundError:
-            return False
-        if not os.path.samestat(current, original):
+            return original is None
+        if original is None or not os.path.samestat(current, original):
             return False
         return path == claim or (current.st_size == original.st_size
                                  and current.st_mtime_ns == original.st_mtime_ns)
 
+    def confirmed_undo(started):
+        """A restore or withdrawal can report an error after it actually succeeded."""
+        try:
+            return started and matches(archive, prior_zip)
+        except BaseException:
+            return False
+
     def unlock():
-        if still_ours(claim, new_zip):
+        if matches(claim, new_zip):
             claim.unlink()
 
     cleanup.callback(unlock)
     claim.hardlink_to(staged_archive)
-    had_archive = archive.exists()
-    if had_archive:
+    prior_zip = None
+    if archive.exists():
         previous.hardlink_to(archive)
+        prior_zip = previous.lstat()
     try:
         staged_archive.replace(archive)
         staged_sums.replace(checksum_file)
     except BaseException:
+        undo_started = False
         try:
-            if still_ours(archive, new_zip) and not still_ours(checksum_file, new_sums):
-                if had_archive:
+            if matches(archive, new_zip) and not matches(checksum_file, new_sums):
+                undo_started = True
+                if prior_zip is not None:
                     previous.replace(archive)
                 else:
                     archive.unlink()
         except BaseException as error:
+            if confirmed_undo(undo_started):
+                raise
             cleanup.pop_all()
             note = f'Rollback failed. Inspect {claim} and {previous.parent} before retrying.'
             if hasattr(error, 'add_note'):

@@ -218,6 +218,52 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(sums.read_text(), f'{digest}  {updated.name}\n')
         self.assertEqual(original.read_bytes(), old[0])
 
+    def test_completed_undo_does_not_leave_a_busy_lock(self):
+        for same_version in (True, False):
+            with self.subTest(same_version=same_version):
+                out = self.root / ('same' if same_version else 'bump')
+                out.mkdir()
+                old = out / 'v1.zip'
+                archive = old if same_version else out / 'v2.zip'
+                sums = out / 'SHA256SUMS'
+                old.write_bytes(b'prior archive')
+                sums.write_bytes(b'prior checksum')
+                prior = {path: path.read_bytes() for path in out.iterdir()}
+                replace, unlink = Path.replace, Path.unlink
+
+                def fault(path, to):
+                    if to == sums:
+                        raise OSError('checksum failed')
+                    result = replace(path, to)
+                    if path.name == 'previous.zip':
+                        raise KeyboardInterrupt('undo completed')
+                    return result
+
+                def withdraw(path, *args, **kwargs):
+                    result = unlink(path, *args, **kwargs)
+                    if path == archive:
+                        raise KeyboardInterrupt('undo completed')
+                    return result
+
+                def attempt():
+                    with contextlib.ExitStack() as cleanup:
+                        stage = Path(tempfile.mkdtemp(dir=out))
+                        cleanup.callback(shutil.rmtree, stage)
+                        staged, manifest = stage / archive.name, stage / sums.name
+                        staged.write_bytes(b'new archive')
+                        manifest.write_bytes(b'new checksum')
+                        package.publish(staged, manifest, archive, sums, cleanup)
+
+                with mock.patch.object(Path, 'replace', fault), mock.patch.object(Path, 'unlink', withdraw):
+                    with self.assertRaisesRegex(KeyboardInterrupt, 'undo completed'):
+                        attempt()
+                self.assertEqual(set(out.iterdir()), set(prior))
+                for path, data in prior.items():
+                    self.assertEqual(path.read_bytes(), data)
+                attempt()
+                self.assertEqual(archive.read_bytes(), b'new archive')
+                self.assertEqual(sums.read_bytes(), b'new checksum')
+
     def test_failed_rollback_preserves_the_prior_zip_and_blocks_retry(self):
         archive = self.build()
         sums = archive.with_name('SHA256SUMS')
