@@ -7,6 +7,7 @@ import os
 import posixpath
 import re
 import shutil
+import stat
 import tempfile
 import zipfile
 
@@ -19,8 +20,11 @@ def excluded_name(name):
 
 
 def skill_sources(skill, root):
-    """Prune generated directories before walking their contents."""
-    for directory, dirs, files in os.walk(skill, followlinks=False):
+    """Prune generated directories and abort if a maintained directory cannot be scanned."""
+    def scan_failed(error):
+        raise error
+
+    for directory, dirs, files in os.walk(skill, onerror=scan_failed, followlinks=False):
         dirs[:] = sorted(name for name in dirs if not excluded_name(name))
         # os.walk(followlinks=False) skips dir symlinks; reject them explicitly instead of silently omitting them.
         for name in dirs:
@@ -30,7 +34,7 @@ def skill_sources(skill, root):
             source = Path(directory) / name
             if not excluded_name(name) and source.suffix != '.pyc':
                 reject_symlinks(source, root)
-                if source.is_file():
+                if stat.S_ISREG(source.lstat().st_mode):
                     yield source
 
 
