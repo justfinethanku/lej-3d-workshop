@@ -21,6 +21,10 @@ pair. Otherwise it restores the previous ZIP or withdraws its new ZIP.
 If rollback fails, the error identifies the retained staging directory and
 lock. A prior ZIP, when present, is saved as `previous.zip` in staging.
 
+If Ctrl-C interrupts lock removal, the packager checks ownership once more
+before retrying the removal. A second writer can keep its own lock. The
+interrupt still reaches the shell. Check the installed pair before retrying.
+
 The ZIP and checksum are two separate renames. If the process stops between
 them, check for an active packager before treating `dist/.package.lock` as
 stale. Preserve the output and staging directory for inspection. Verify the

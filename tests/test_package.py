@@ -264,6 +264,52 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(archive.read_bytes(), b'new archive')
                 self.assertEqual(sums.read_bytes(), b'new checksum')
 
+    def test_ctrl_c_during_unlock_allows_an_immediate_retry(self):
+        lock = self.root / 'dist/.package.lock'
+        lstat = Path.lstat
+        interrupted = False
+
+        def interrupt_once(path, *args, **kwargs):
+            nonlocal interrupted
+            result = lstat(path, *args, **kwargs)
+            if path == lock and not interrupted:
+                interrupted = True
+                raise KeyboardInterrupt
+            return result
+
+        with mock.patch.object(Path, 'lstat', interrupt_once), self.assertRaises(KeyboardInterrupt):
+            self.build()
+        self.assertFalse(lock.exists())
+        sums = lock.with_name('SHA256SUMS')
+        committed = sums.read_bytes()
+        archive = self.build()
+        self.assertEqual(sums.read_bytes(), committed)
+        self.assertEqual(sums.read_text(), f'{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n')
+        self.assertFalse(lock.exists())
+
+    def test_ctrl_c_after_unlock_keeps_the_next_writer_claim(self):
+        lock = self.root / 'dist/.package.lock'
+        unlink = Path.unlink
+
+        handed_off = False
+
+        def handoff(path, *args, **kwargs):
+            nonlocal handed_off
+            result = unlink(path, *args, **kwargs)
+            if path == lock and not handed_off:
+                handed_off = True
+                self.assertTrue(next(lock.parent.glob('*/.package.owner')).is_file())
+                lock.write_bytes(b'next writer')
+                raise KeyboardInterrupt
+            return result
+
+        with mock.patch.object(Path, 'unlink', handoff), self.assertRaises(KeyboardInterrupt):
+            self.build()
+        self.assertEqual(lock.read_bytes(), b'next writer')
+        with self.assertRaises(FileExistsError):
+            self.build()
+        self.assertEqual(lock.read_bytes(), b'next writer')
+
     def test_failed_rollback_preserves_the_prior_zip_and_blocks_retry(self):
         archive = self.build()
         sums = archive.with_name('SHA256SUMS')
