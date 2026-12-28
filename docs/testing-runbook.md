@@ -13,6 +13,15 @@ output paths cannot overwrite files outside the release directory. The fixtures
 use synthetic data and require only the Python standard library. CI runs them
 alongside the packager and verifier syntax check.
 
+If packaging rejects `VERSION`, use three numeric components such as
+`0.2.0`. The packager adds the `v` prefix to the archive name itself.
+
+If packaging rejects the User config block, check that `SKILL.md` contains
+one `<!-- USER_CONFIG_START -->` and one `<!-- USER_CONFIG_END -->`, in that
+order. Keep your settings between them. The tests verify that a failed
+rebuild leaves the previous ZIP and checksum intact and that a successful
+retry preserves the corrected file byte for byte.
+
 On a rebuild, the packager verifies a staged ZIP and writes its checksum before
 replacing either output. The filesystem must support hard links within `dist`.
 If a rename raises an error or a user interrupts the rebuild, the packager

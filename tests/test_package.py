@@ -196,6 +196,17 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(list(lock.parent.iterdir()), [])
         self.assertTrue(self.build().is_file())
 
+    def test_invalid_version_keeps_previous_release(self):
+        archive = self.build()
+        sums = archive.with_name('SHA256SUMS')
+        old = archive.read_bytes(), sums.read_bytes()
+        for version in ('0.2', 'v0.2.0', '0.2.0-rc1', '0.2.x'):
+            (self.root / 'VERSION').write_text(version + '\n')
+            with self.assertRaisesRegex(ValueError, 'VERSION', msg=version):
+                self.build()
+            self.assertEqual(set(archive.parent.iterdir()), {archive, sums}, version)
+            self.assertEqual((archive.read_bytes(), sums.read_bytes()), old, version)
+
     def test_interrupted_version_change_keeps_previous_release(self):
         original = self.build()
         sums = original.with_name('SHA256SUMS')
@@ -513,6 +524,37 @@ class PackageTests(unittest.TestCase):
                     self.assertEqual(duplicate.read_bytes(), b'Distinct maintained skill bytes\n')
                 finally:
                     duplicate.unlink()
+
+    def test_invalid_user_config_preserves_previous_pair_until_retry(self):
+        archive = self.build()
+        sums = archive.with_name('SHA256SUMS')
+        previous = {path: path.read_bytes() for path in (archive, sums)}
+        skill = self.skill / 'SKILL.md'
+        start = b'<!-- USER_CONFIG_START -->\r\n'
+        end = b'<!-- USER_CONFIG_END -->\r\n'
+        config = b'Nozzle diameter 0.6 mm\r\n'
+        updated = start + config + end
+
+        for case, data, error in (
+            ('no markers', config, 'Expected exactly one'),
+            ('missing start', config + end, 'USER_CONFIG_START'),
+            ('missing end', start + config, 'USER_CONFIG_END'),
+            ('reversed', end + config + start, 'reversed'),
+            ('duplicate start', start + updated, 'USER_CONFIG_START'),
+            ('duplicate end', updated + end, 'USER_CONFIG_END'),
+            ('two blocks', updated * 2, 'Expected exactly one'),
+        ):
+            with self.subTest(case=case):
+                skill.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.build()
+                self.assertEqual({p: p.read_bytes() for p in archive.parent.iterdir()}, previous)
+
+        skill.write_bytes(updated)
+        with zipfile.ZipFile(self.build()) as bundle:
+            self.assertEqual(bundle.read('lej-3d-workshop/SKILL.md'), updated)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(sums.read_text(), f'{digest}  {archive.name}\n')
 
     def test_missing_excluded_and_outside_links_fail_before_writing(self):
         excluded = self.skill / '.private'

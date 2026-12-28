@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Test that an invalid version or malformed User config markers leave the
+  previous ZIP and checksum intact. Verify that the next successful build
+  includes the corrected configuration byte for byte.
+
 - Stop packaging if a maintained directory cannot be scanned or a listed
   source file disappears. This keeps an incomplete ZIP and checksum from
   replacing a good release.
