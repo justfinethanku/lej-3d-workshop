@@ -97,6 +97,104 @@ class PackageTests(unittest.TestCase):
         original = self.files['skill/lej-3d-workshop/references/setup.md']
         self.check_archive_recovery(original[::-1], 'Archive content differs')
 
+    def check_interrupted_rebuild(self, fault):
+        archive = self.build()
+        sums = archive.with_name('SHA256SUMS')
+        archive.chmod(0o640)
+        sums.chmod(0o604)
+        previous = {path: path.read_bytes() for path in (archive, sums)}
+        (self.skill / 'references/setup.md').write_bytes(b'Updated reference\n')
+
+        with fault, self.assertRaisesRegex(InterruptedError, 'interrupted'):
+            self.build()
+        self.assertEqual(set(archive.parent.iterdir()), set(previous))
+        for path, data in previous.items():
+            with self.subTest(output=path.name):
+                self.assertEqual(path.read_bytes(), data)
+
+        self.build()
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertEqual(bundle.read('lej-3d-workshop/references/setup.md'),
+                             b'Updated reference\n')
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(sums.read_text(), f'{digest}  {archive.name}\n')
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(sums.stat().st_mode & 0o777, 0o604)
+
+    def test_interrupted_zip_write_preserves_previous_pair(self):
+        self.check_interrupted_rebuild(mock.patch.object(
+            zipfile.ZipFile, 'writestr', side_effect=InterruptedError('interrupted ZIP write')))
+
+    def test_partial_manifest_write_preserves_previous_pair(self):
+        def partial_write(path, text):
+            path.write_bytes(text[:7].encode())
+            raise InterruptedError('interrupted manifest write')
+
+        self.check_interrupted_rebuild(mock.patch.object(Path, 'write_text', partial_write))
+
+    def manifest_replace_fault(self, other_writer=None):
+        replace = Path.replace
+
+        def interrupt(source, target):
+            if target != self.root / 'dist/SHA256SUMS':
+                return replace(source, target)
+            archive = target.with_name('lej-3d-workshop-v0.1.0.zip')
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.assertEqual(source.read_text(), f'{digest}  {archive.name}\n')
+            if target.exists():
+                self.assertNotEqual(target.read_bytes(), source.read_bytes())
+            if other_writer:
+                other_writer(archive)
+            raise InterruptedError('interrupted manifest replace')
+
+        return mock.patch.object(Path, 'replace', interrupt)
+
+    def test_manifest_replace_failure_restores_previous_pair(self):
+        self.check_interrupted_rebuild(self.manifest_replace_fault())
+
+    def test_manifest_replace_failure_undoes_first_publication(self):
+        with self.manifest_replace_fault(), self.assertRaisesRegex(InterruptedError, 'interrupted'):
+            self.build()
+        self.assertEqual(list((self.root / 'dist').iterdir()), [])
+        archive = self.build()
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(archive.with_name('SHA256SUMS').read_text(), f'{digest}  {archive.name}\n')
+
+    def test_rollback_skips_replaced_or_edited_archive(self):
+        archive = self.root / 'dist/lej-3d-workshop-v0.1.0.zip'
+        other = self.root / 'other.zip'
+        other.write_bytes(b'another writer')
+        for write, expected in (
+            (other.replace, b'another writer'),
+            (lambda path: path.write_bytes(b'edited in place'), b'edited in place'),
+        ):
+            with self.subTest(expected=expected):
+                with self.manifest_replace_fault(write), self.assertRaises(InterruptedError):
+                    self.build()
+                self.assertEqual(archive.read_bytes(), expected)
+
+    def test_output_directories_block_both_replaces(self):
+        output = self.root / 'dist'
+        for name in ('SHA256SUMS', 'lej-3d-workshop-v0.1.0.zip'):
+            with self.subTest(name=name):
+                directory = output / name
+                directory.mkdir(parents=True)
+                with mock.patch.object(Path, 'replace') as replace:
+                    with self.assertRaises(IsADirectoryError):
+                        self.build()
+                replace.assert_not_called()
+                self.assertEqual(list(output.iterdir()), [directory])
+                directory.rmdir()
+
+    def test_busy_publisher_keeps_its_claim(self):
+        claim = self.root / 'dist/.package.lock'
+        claim.parent.mkdir()
+        claim.write_bytes(b'busy')
+        with self.assertRaises(FileExistsError):
+            self.build()
+        self.assertEqual(list(claim.parent.iterdir()), [claim])
+        self.assertEqual(claim.read_bytes(), b'busy')
+
     def test_links_resolve_against_complete_installed_release(self):
         (self.skill / 'README.md').write_text('[License](LICENSE) [Version](VERSION)\n')
         (self.skill / 'references/setup.md').write_text(
@@ -118,7 +216,8 @@ class PackageTests(unittest.TestCase):
                 visited = []
 
                 def scandir(path):
-                    visited.append(Path(path))
+                    if not isinstance(path, int):  # TemporaryDirectory cleans up via a file descriptor.
+                        visited.append(Path(path))
                     return original_scandir(path)
 
                 try:
