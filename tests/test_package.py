@@ -415,6 +415,83 @@ class PackageTests(unittest.TestCase):
                 finally:
                     shutil.rmtree(excluded)
 
+    def check_scan_failure(self, *, rebuild):
+        member = 'lej-3d-workshop/assets/meshes/calibration.stl'
+        mesh = self.root / 'skill' / member
+        mesh.parent.mkdir(parents=True)
+        excluded = self.skill / 'assets/cadquery-verification'
+        excluded.mkdir()
+        output = self.root / 'dist'
+        if rebuild:
+            mesh.write_bytes(b'original mesh\n')
+            archive = self.build()
+            with zipfile.ZipFile(archive) as bundle:
+                self.assertEqual(bundle.read(member), mesh.read_bytes())
+            previous = {path: path.read_bytes() for path in output.iterdir()}
+
+        mesh.write_bytes(b'updated mesh\n')
+        original_scandir = os.scandir
+        blocked = True
+
+        def scandir(path):
+            if not isinstance(path, int):
+                directory = Path(path)
+                self.assertNotEqual(directory, excluded)
+                if blocked and directory == mesh.parent:
+                    raise PermissionError('cannot scan maintained meshes')
+            return original_scandir(path)
+
+        with mock.patch('os.scandir', scandir):
+            with self.assertRaisesRegex(PermissionError, 'cannot scan maintained meshes'):
+                self.build()
+            if rebuild:
+                self.assertEqual({path: path.read_bytes() for path in output.iterdir()}, previous)
+            else:
+                self.assertFalse(output.exists())
+
+            blocked = False
+            archive = self.build()
+
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertEqual(bundle.read(member), mesh.read_bytes())
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(archive.with_name('SHA256SUMS').read_text(), f'{digest}  {archive.name}\n')
+
+    def test_scan_failure_preserves_previous_pair_until_retry(self):
+        self.check_scan_failure(rebuild=True)
+
+    def test_scan_failure_prevents_first_release_until_retry(self):
+        self.check_scan_failure(rebuild=False)
+
+    def test_vanished_file_preserves_previous_pair_until_retry(self):
+        member = 'lej-3d-workshop/references/sample.stl'
+        mesh = self.root / 'skill' / member
+        mesh.write_bytes(b'original mesh\n')
+        archive = self.build()
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertEqual(bundle.read(member), mesh.read_bytes())
+        previous = {path: path.read_bytes() for path in archive.parent.iterdir()}
+        walk = os.walk
+
+        def remove_after_listing(*args, **kwargs):
+            for directory, dirs, files in walk(*args, **kwargs):
+                if Path(directory) == mesh.parent:
+                    self.assertIn(mesh.name, files)
+                    mesh.unlink()
+                yield directory, dirs, files
+
+        with mock.patch('os.walk', remove_after_listing):
+            with self.assertRaises(FileNotFoundError) as error:
+                self.build()
+        self.assertEqual(Path(error.exception.filename), mesh)
+        self.assertEqual({path: path.read_bytes() for path in archive.parent.iterdir()}, previous)
+
+        mesh.write_bytes(b'restored mesh\n')
+        with zipfile.ZipFile(self.build()) as bundle:
+            self.assertEqual(bundle.read(member), mesh.read_bytes())
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(archive.with_name('SHA256SUMS').read_text(), f'{digest}  {archive.name}\n')
+
     def test_deep_maintained_files_survive_pruning(self):
         relative = 'assets/meshes.pyc/nested/reference.stl'
         mesh = self.skill / relative

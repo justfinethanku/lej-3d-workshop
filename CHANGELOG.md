@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stop packaging if a maintained directory cannot be scanned or a listed
+  source file disappears. This keeps an incomplete ZIP and checksum from
+  replacing a good release.
+
 - Document interrupted export diagnosis, retained-file checksum inspection,
   unit/scale rejection and separate-run recovery. Distinguish failed runs with
   no failed check from successful verification and identify source-built bundles

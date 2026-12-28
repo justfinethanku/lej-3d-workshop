@@ -35,6 +35,10 @@ packager. Publish only a pair that passes both checks.
 Packaging tests also verify that excluded directories are never enumerated,
 including nested hidden caches and generated verification runs. Maintained files
 in deeper directories must still be included and local links must resolve.
+If a maintained directory cannot be scanned or a listed file disappears,
+packaging stops before writing any output. Restore access or the missing file
+and rerun the packager. A matching checksum alone cannot tell you whether the
+source tree was complete.
 
 Link validation uses the installed release paths, including `LICENSE` and
 `VERSION` copied from the repository root. A skill reference can link to those
