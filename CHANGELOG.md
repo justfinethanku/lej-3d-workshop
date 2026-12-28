@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Test that malformed User config markers leave the previous ZIP and checksum
+  intact and that a corrected file reaches the next ZIP unchanged.
+
 - Stop packaging if a maintained directory cannot be scanned or a listed
   source file disappears. This keeps an incomplete ZIP and checksum from
   replacing a good release.
