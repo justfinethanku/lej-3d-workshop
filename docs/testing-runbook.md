@@ -13,6 +13,18 @@ output paths cannot overwrite files outside the release directory. The fixtures
 use synthetic data and require only the Python standard library. CI runs them
 alongside the packager and verifier syntax check.
 
+On a rebuild, the packager verifies a staged ZIP and writes its checksum before
+replacing either output. The filesystem must support hard links within `dist`.
+If replacing the checksum fails, the packager restores the previous ZIP or
+withdraws the ZIP it just created. Tests exercise both paths and a clean retry.
+
+The ZIP and checksum are two separate renames. If the process stops between
+them, check for an active packager before treating `dist/.package.lock` as
+stale. Preserve the output and staging directory for inspection. Verify the
+checksum from `dist` and compare the archive members to the intended source.
+After confirming no writer is active, move a stale lock aside and rerun the
+packager. Publish only a pair that passes both checks.
+
 Packaging tests also verify that excluded directories are never enumerated,
 including nested hidden caches and generated verification runs. Maintained files
 in deeper directories must still be included and local links must resolve.

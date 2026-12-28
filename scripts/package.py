@@ -5,6 +5,8 @@ import hashlib
 import os
 import posixpath
 import re
+import shutil
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,14 +77,7 @@ def collect_content(root):
     return version, {f'lej-3d-workshop/{name}': data for name, data in content.items()}, skill_files
 
 
-def build(root=ROOT):
-    version, content, skill_files = collect_content(root)
-    output = root / 'dist'
-    archive = output / f'lej-3d-workshop-v{version}.zip'
-    checksum_file = output / 'SHA256SUMS'
-    for path in (output, archive, checksum_file):
-        reject_symlinks(path, root)
-    output.mkdir(exist_ok=True)
+def write_verified_archive(archive, content):
     with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as bundle:
         for name, data in sorted(content.items()):
             info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
@@ -95,8 +90,64 @@ def build(root=ROOT):
         for name, data in content.items():
             if bundle.read(name) != data:
                 raise ValueError(f'Archive content differs: {name}')
-    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
-    checksum_file.write_text(f'{checksum}  {archive.name}\n')
+    return hashlib.sha256(archive.read_bytes()).hexdigest()
+
+
+def publish(staged_archive, staged_sums, archive, checksum_file):
+    """Serialize publishers and keep both ZIPs available until the checksum is in place."""
+    claim = archive.with_name('.package.lock')
+    previous = staged_archive.with_name('previous.zip')
+    new_zip = staged_archive.stat()
+
+    def still_ours(path):
+        try:
+            current = path.lstat()
+        except FileNotFoundError:
+            return False
+        if not os.path.samestat(current, new_zip):
+            return False
+        """Respect in-place edits even when the copied mode prevents rereading."""
+        return path == claim or (current.st_size == new_zip.st_size
+                                 and current.st_mtime_ns == new_zip.st_mtime_ns)
+
+    claim.hardlink_to(staged_archive)
+    try:
+        if archive.exists():
+            previous.hardlink_to(archive)
+        staged_archive.replace(archive)
+        try:
+            staged_sums.replace(checksum_file)
+        except Exception:
+            if still_ours(archive):
+                if previous.exists():
+                    previous.replace(archive)
+                else:
+                    archive.unlink()
+            raise
+    finally:
+        if still_ours(claim):
+            claim.unlink()
+
+
+def build(root=ROOT):
+    version, content, skill_files = collect_content(root)
+    output = root / 'dist'
+    archive = output / f'lej-3d-workshop-v{version}.zip'
+    checksum_file = output / 'SHA256SUMS'
+    for path in (output, archive, checksum_file):
+        reject_symlinks(path, root)
+    output.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as staging:
+        staged_archive = Path(staging) / archive.name
+        staged_sums = Path(staging) / checksum_file.name
+        checksum = write_verified_archive(staged_archive, content)
+        staged_sums.write_text(f'{checksum}  {archive.name}\n')
+        for target, staged in ((archive, staged_archive), (checksum_file, staged_sums)):
+            if target.is_dir():
+                raise IsADirectoryError(target)
+            if target.exists():
+                shutil.copymode(target, staged)
+        publish(staged_archive, staged_sums, archive, checksum_file)
     print(f'Validated {skill_files} skill files; verified {len(content)} archive entries')
     print(f'{checksum}  {archive.name}')
 
