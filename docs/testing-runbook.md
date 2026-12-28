@@ -15,8 +15,11 @@ alongside the packager and verifier syntax check.
 
 On a rebuild, the packager verifies a staged ZIP and writes its checksum before
 replacing either output. The filesystem must support hard links within `dist`.
-If replacing the checksum fails, the packager restores the previous ZIP or
-withdraws the ZIP it just created. Tests exercise both paths and a clean retry.
+If a rename raises an error or a user interrupts the rebuild, the packager
+checks whether the new checksum reached its destination. It keeps a completed
+pair. Otherwise it restores the previous ZIP or withdraws its new ZIP.
+If rollback fails, the error identifies the retained staging directory and
+lock. A prior ZIP, when present, is saved as `previous.zip` in staging.
 
 The ZIP and checksum are two separate renames. If the process stops between
 them, check for an active packager before treating `dist/.package.lock` as
