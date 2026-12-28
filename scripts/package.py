@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Validate and build the complete public skill archive (standard library only)."""
+from contextlib import ExitStack
 from pathlib import Path
 import hashlib
 import os
@@ -93,40 +94,51 @@ def write_verified_archive(archive, content):
     return hashlib.sha256(archive.read_bytes()).hexdigest()
 
 
-def publish(staged_archive, staged_sums, archive, checksum_file):
-    """Serialize publishers and keep both ZIPs available until the checksum is in place."""
+def publish(staged_archive, staged_sums, archive, checksum_file, cleanup):
+    """Treat the installed checksum as the commit point. Keep recovery files if undo fails."""
     claim = archive.with_name('.package.lock')
     previous = staged_archive.with_name('previous.zip')
     new_zip = staged_archive.stat()
+    new_sums = staged_sums.stat()
 
-    def still_ours(path):
+    def still_ours(path, original):
         try:
             current = path.lstat()
         except FileNotFoundError:
             return False
-        if not os.path.samestat(current, new_zip):
+        if not os.path.samestat(current, original):
             return False
-        """Respect in-place edits even when the copied mode prevents rereading."""
-        return path == claim or (current.st_size == new_zip.st_size
-                                 and current.st_mtime_ns == new_zip.st_mtime_ns)
+        return path == claim or (current.st_size == original.st_size
+                                 and current.st_mtime_ns == original.st_mtime_ns)
 
+    def unlock():
+        if still_ours(claim, new_zip):
+            claim.unlink()
+
+    cleanup.callback(unlock)
     claim.hardlink_to(staged_archive)
+    had_archive = archive.exists()
+    if had_archive:
+        previous.hardlink_to(archive)
     try:
-        if archive.exists():
-            previous.hardlink_to(archive)
         staged_archive.replace(archive)
+        staged_sums.replace(checksum_file)
+    except BaseException:
         try:
-            staged_sums.replace(checksum_file)
-        except Exception:
-            if still_ours(archive):
-                if previous.exists():
+            if still_ours(archive, new_zip) and not still_ours(checksum_file, new_sums):
+                if had_archive:
                     previous.replace(archive)
                 else:
                     archive.unlink()
+        except BaseException as error:
+            cleanup.pop_all()
+            note = f'Rollback failed. Inspect {claim} and {previous.parent} before retrying.'
+            if hasattr(error, 'add_note'):
+                error.add_note(note)
+            else:
+                raise RuntimeError(note) from error
             raise
-    finally:
-        if still_ours(claim):
-            claim.unlink()
+        raise
 
 
 def build(root=ROOT):
@@ -137,9 +149,11 @@ def build(root=ROOT):
     for path in (output, archive, checksum_file):
         reject_symlinks(path, root)
     output.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output) as staging:
-        staged_archive = Path(staging) / archive.name
-        staged_sums = Path(staging) / checksum_file.name
+    with ExitStack() as cleanup:
+        staging = Path(tempfile.mkdtemp(dir=output))
+        cleanup.callback(shutil.rmtree, staging)
+        staged_archive = staging / archive.name
+        staged_sums = staging / checksum_file.name
         checksum = write_verified_archive(staged_archive, content)
         staged_sums.write_text(f'{checksum}  {archive.name}\n')
         for target, staged in ((archive, staged_archive), (checksum_file, staged_sums)):
@@ -147,7 +161,7 @@ def build(root=ROOT):
                 raise IsADirectoryError(target)
             if target.exists():
                 shutil.copymode(target, staged)
-        publish(staged_archive, staged_sums, archive, checksum_file)
+        publish(staged_archive, staged_sums, archive, checksum_file, cleanup)
     print(f'Validated {skill_files} skill files; verified {len(content)} archive entries')
     print(f'{checksum}  {archive.name}')
 

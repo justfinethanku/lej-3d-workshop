@@ -152,6 +152,99 @@ class PackageTests(unittest.TestCase):
     def test_manifest_replace_failure_restores_previous_pair(self):
         self.check_interrupted_rebuild(self.manifest_replace_fault())
 
+    def test_interrupt_on_either_side_of_the_checksum_rename(self):
+        replace = Path.replace
+        for point in ('zip moved', 'before sums', 'sums moved'):
+            with self.subTest(point=point):
+                archive = self.build()
+                sums = archive.with_name('SHA256SUMS')
+                old = archive.read_bytes(), sums.read_bytes()
+                (self.skill / 'references/setup.md').write_text(point)
+
+                def interrupt(source, target):
+                    if point == 'before sums' and target == sums:
+                        raise KeyboardInterrupt
+                    result = replace(source, target)
+                    if point == 'zip moved' and target == archive and source.name == archive.name:
+                        raise KeyboardInterrupt
+                    if point == 'sums moved' and target == sums:
+                        raise OSError('checksum rename completed')
+                    return result
+
+                error = OSError if point == 'sums moved' else KeyboardInterrupt
+                with mock.patch.object(Path, 'replace', interrupt), self.assertRaises(error):
+                    self.build()
+                if point == 'sums moved':
+                    self.assertNotEqual(archive.read_bytes(), old[0])
+                else:
+                    self.assertEqual((archive.read_bytes(), sums.read_bytes()), old)
+                digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                self.assertEqual(sums.read_text(), f'{digest}  {archive.name}\n')
+                self.assertEqual(set(archive.parent.iterdir()), {archive, sums})
+
+    def test_interrupt_after_lock_creation_allows_retry(self):
+        link = Path.hardlink_to
+        lock = self.root / 'dist/.package.lock'
+
+        def interrupt(path, source):
+            link(path, source)
+            if path == lock:
+                raise KeyboardInterrupt
+
+        with mock.patch.object(Path, 'hardlink_to', interrupt), self.assertRaises(KeyboardInterrupt):
+            self.build()
+        self.assertEqual(list(lock.parent.iterdir()), [])
+        self.assertTrue(self.build().is_file())
+
+    def test_interrupted_version_change_keeps_previous_release(self):
+        original = self.build()
+        sums = original.with_name('SHA256SUMS')
+        old = original.read_bytes(), sums.read_bytes()
+        (self.root / 'VERSION').write_bytes(b'0.2.0\n')
+        updated = original.with_name('lej-3d-workshop-v0.2.0.zip')
+        replace = Path.replace
+
+        def interrupt(source, target):
+            if target == sums:
+                raise KeyboardInterrupt
+            return replace(source, target)
+
+        with mock.patch.object(Path, 'replace', interrupt), self.assertRaises(KeyboardInterrupt):
+            self.build()
+        self.assertEqual(set(original.parent.iterdir()), {original, sums})
+        self.assertEqual((original.read_bytes(), sums.read_bytes()), old)
+        self.build()
+        digest = hashlib.sha256(updated.read_bytes()).hexdigest()
+        self.assertEqual(sums.read_text(), f'{digest}  {updated.name}\n')
+        self.assertEqual(original.read_bytes(), old[0])
+
+    def test_failed_rollback_preserves_the_prior_zip_and_blocks_retry(self):
+        archive = self.build()
+        sums = archive.with_name('SHA256SUMS')
+        old = archive.read_bytes(), sums.read_bytes()
+        (self.skill / 'references/setup.md').write_bytes(b'changed')
+        replace = Path.replace
+
+        def fail(source, target):
+            if target == sums or source.name == 'previous.zip':
+                raise OSError('rename failed')
+            return replace(source, target)
+
+        with mock.patch.object(Path, 'replace', fail), self.assertRaises((OSError, RuntimeError)) as failure:
+            self.build()
+        backups = list(archive.parent.glob('*/previous.zip'))
+        self.assertEqual(len(backups), 1)
+        lock = archive.with_name('.package.lock')
+        error = failure.exception
+        message = ' '.join(getattr(error, '__notes__', [str(error)]))
+        self.assertIn(str(lock), message)
+        self.assertIn(str(backups[0].parent), message)
+        self.assertEqual((backups[0].read_bytes(), sums.read_bytes()), old)
+        with self.assertRaises(FileExistsError):
+            self.build()
+        self.assertTrue(lock.samefile(archive))
+        self.assertEqual(backups[0].read_bytes(), old[0])
+
     def test_manifest_replace_failure_undoes_first_publication(self):
         with self.manifest_replace_fault(), self.assertRaisesRegex(InterruptedError, 'interrupted'):
             self.build()
